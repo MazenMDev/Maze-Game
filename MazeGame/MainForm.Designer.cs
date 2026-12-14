@@ -27,7 +27,7 @@
             createButton = new Button();
             resetButton = new Button();
             clearButton = new Button();
-            gridPanel = new Panel();
+            gridPanel = new DoubleBufferedPanel();
             button1 = new Button();
             comboBox1 = new ComboBox();
             speedSlider = new TrackBar();
@@ -88,6 +88,7 @@
             gridPanel.TabIndex = 2;
             gridPanel.Paint += gridPanel_Paint;
             gridPanel.MouseDown += gridPanel_MouseDown;
+            gridPanel.MouseMove += gridPanel_MouseMove;
             gridPanel.Resize += gridPanel_Resize;
             // 
             // button1
@@ -184,7 +185,7 @@
             Controls.Add(heuristicInfoLabel);
             Controls.Add(gridPanel);
             Name = "MainForm";
-            Text = "Form1";
+            Text = "Maze Search Game";
             ((System.ComponentModel.ISupportInitialize)sizeInput).EndInit();
             ((System.ComponentModel.ISupportInitialize)speedSlider).EndInit();
             ResumeLayout(false);
@@ -193,7 +194,7 @@
 
         #endregion
 
-        private Panel gridPanel;
+        private DoubleBufferedPanel gridPanel;
         private NumericUpDown sizeInput;
         private Button createButton;
         private Button resetButton;

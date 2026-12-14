@@ -76,7 +76,7 @@ def dfs(start, goals, size, walls):
             }
 
         added = []
-        for neighbor in get_neighbors(cell[0], cell[1], size, walls):
+        for neighbor in reversed(get_neighbors(cell[0], cell[1], size, walls)):
             if neighbor not in visited:
                 visited.add(neighbor)
                 stack.append((neighbor, path + [neighbor]))

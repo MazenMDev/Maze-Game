@@ -7,6 +7,16 @@ using System.Diagnostics;
 using System.Text.Json;
 
 namespace MazeGame {
+    public sealed class DoubleBufferedPanel : Panel {
+        public DoubleBufferedPanel() {
+            SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer,
+                true);
+        }
+    }
+
     public partial class MainForm : Form {
         GridModel model;
         const int offset = 20;
@@ -20,7 +30,7 @@ namespace MazeGame {
             InitializeComponent();
             model = new GridModel((int)sizeInput.Value);
 
-            string dir =AppContext.BaseDirectory;
+            string? dir = AppContext.BaseDirectory;
             while (dir != null){
 
                 string p=Path.Combine(dir, "algorithms", "search_algorithms.py");
@@ -142,6 +152,16 @@ namespace MazeGame {
         }
 
         private void gridPanel_MouseDown(object sender, MouseEventArgs e) {
+            PaintCellFromMouse(e);
+        }
+
+        private void gridPanel_MouseMove(object sender, MouseEventArgs e) {
+            if (e.Button == MouseButtons.Left) {
+                PaintCellFromMouse(e);
+            }
+        }
+
+        private void PaintCellFromMouse(MouseEventArgs e) {
             int cellSize = GetCellSize();
             if (cellSize <= 0) return;
             if (e.X < offset || e.Y < offset) return;
@@ -172,7 +192,7 @@ namespace MazeGame {
             gridPanel.Invalidate();
         }
 
-        private void button1_Click(object sender, EventArgs e) {
+        private async void button1_Click(object sender, EventArgs e) {
             if (model.Start == null) {
                 MessageBox.Show("Choose a start cell first.");
                 return;
@@ -228,17 +248,40 @@ namespace MazeGame {
             var result = JsonSerializer.Deserialize<SearchResult>(output)!;
 
             ClearSearch();
+            gridPanel.Invalidate();
 
-            foreach (var added in result.FrontierAdded)
-                foreach (var n in added)
-                    frontierCells.Add((n[0], n[1]));
+            button1.Enabled = false;
+            int delay = speedSlider.Value;
 
-            foreach (var cell in result.Explored)
-                exploredCells.Add((cell[0], cell[1]));
+            for (int i = 0; i < result.Explored.Count; i++) {
+                var cell = result.Explored[i];
+                var explored = (cell[0], cell[1]);
+                frontierCells.Remove(explored);
+                exploredCells.Add(explored);
 
-            foreach (var cell in result.Path)
-                pathCells.Add((cell[0], cell[1]));
+                if (i < result.FrontierAdded.Count) {
+                    foreach (var added in result.FrontierAdded[i]) {
+                        var frontier = (added[0], added[1]);
+                        if (!exploredCells.Contains(frontier) && !pathCells.Contains(frontier))
+                            frontierCells.Add(frontier);
+                    }
+                }
 
+                gridPanel.Invalidate();
+                await Task.Delay(delay);
+            }
+
+            frontierCells.Clear();
+
+            foreach (var cell in result.Path) {
+                var path = (cell[0], cell[1]);
+                exploredCells.Remove(path);
+                pathCells.Add(path);
+                gridPanel.Invalidate();
+                await Task.Delay(delay);
+            }
+
+            button1.Enabled = true;
             ShowResults(result);
             gridPanel.Invalidate();
         }
