@@ -37,11 +37,22 @@ namespace MazeGame {
             }
             comboBox1.SelectedIndex = 0;
             comboBox1.DropDownStyle = ComboBoxStyle.DropDownList;
+
+            algorithmComboBox.Items.AddRange(new object[] { "DFS", "BFS", "UCS", "Greedy Best-First", "A*" });
+            algorithmComboBox.SelectedIndex = 0;
+            algorithmComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
+            algorithmComboBox.SelectedIndexChanged += algorithmComboBox_SelectedIndexChanged;
         }
 
         private void gridPanel_Paint(object sender, PaintEventArgs e) {
             int cellSize = GetCellSize();
             if (cellSize <= 0) return;
+            bool showHeuristics = IsHeuristicAlgorithmSelected() && model.Goals.Count > 0;
+            using var heuristicFont = new Font(Font.FontFamily, Math.Max(6, Math.Min(9, cellSize * 0.45f)), FontStyle.Bold);
+            using var heuristicFormat = new StringFormat {
+                Alignment = StringAlignment.Center,
+                LineAlignment = StringAlignment.Center
+            };
 
             for (int r = 0; r < model.Size; r++) {
                 for (int c = 0; c < model.Size; c++) {
@@ -71,12 +82,46 @@ namespace MazeGame {
                         int index = model.Goals.IndexOf((r, c)) + 1;
                         e.Graphics.DrawString("G" + index, Font, Brushes.Black, x + 2, y + 2);
                     }
+
+                    if (showHeuristics) {
+                        int heuristic = model.Goals.Min(goal =>
+                            Math.Abs(r - goal.Row) + Math.Abs(c - goal.Col));
+                        e.Graphics.DrawString(
+                            heuristic.ToString(),
+                            heuristicFont,
+                            Brushes.Black,
+                            new RectangleF(x, y, cellSize, cellSize),
+                            heuristicFormat);
+                    }
                 }
             }
         }
 
+        private void algorithmComboBox_SelectedIndexChanged(object? sender, EventArgs e) {
+            heuristicInfoLabel.Visible = IsHeuristicAlgorithmSelected();
+            gridPanel.Invalidate();
+        }
+
+        private bool IsHeuristicAlgorithmSelected() {
+            string? algorithm = algorithmComboBox.SelectedItem?.ToString();
+            return algorithm == "A*" || algorithm == "Greedy Best-First";
+        }
+
         private void createButton_Click(object sender, EventArgs e) {
-            model = new GridModel((int)sizeInput.Value);
+            ResetGrid((int)sizeInput.Value);
+        }
+
+        private void resetButton_Click(object sender, EventArgs e) {
+            ResetGrid(model.Size);
+        }
+
+        private void clearButton_Click(object sender, EventArgs e) {
+            ClearSearch();
+            gridPanel.Invalidate();
+        }
+
+        private void ResetGrid(int size) {
+            model = new GridModel(size);
             ClearSearch();
             gridPanel.Invalidate();
         }
@@ -147,7 +192,8 @@ namespace MazeGame {
                 size = model.Size,
                 start = new[] { model.Start.Value.Row, model.Start.Value.Col },
                 goals = model.Goals.Select(g => new[] { g.Row, g.Col }).ToList(),
-                walls = walls
+                walls = walls,
+                algorithm = (string)algorithmComboBox.SelectedItem!
             };
 
             string inputPath = Path.Combine(Path.GetTempPath(), "maze_input.json");
@@ -206,7 +252,7 @@ namespace MazeGame {
 
         private void ShowResults(SearchResult r) {
             if (r.Path.Count == 0) {
-                resultsLabel.Text = $"Algorithm: BFS\nNo path found\nExplored nodes: {r.Expanded}";
+                resultsLabel.Text = $"Algorithm: {r.Algorithm}\nNo path found\nExplored nodes: {r.Expanded}";
                 return;
             }
 
@@ -214,7 +260,7 @@ namespace MazeGame {
             string pathText = string.Join(" > ", r.Path.Select(p => $"({p[0]},{p[1]})"));
 
             resultsLabel.Text =
-                $"Algorithm: BFS\n" +
+                $"Algorithm: {r.Algorithm}\n" +
                 $"Goal reached: G{goalNumber}\n" +
                 $"Path: {pathText}\n" +
                 $"Path cost: {r.PathCost}\n" +

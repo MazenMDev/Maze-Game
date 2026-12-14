@@ -24,5 +24,8 @@ namespace MazeGame.Bridge
 
         [JsonPropertyName("time_ms")]
         public double TimeMs { get; set; }
+
+        [JsonPropertyName("algorithm")]
+        public string Algorithm { get; set; } = "BFS";
     }
 }
