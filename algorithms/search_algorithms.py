@@ -6,6 +6,17 @@ import heapq
 import itertools
 
 
+STEP_COST = 1
+
+
+def step_cost(a, b):
+    return STEP_COST
+
+
+def heuristic(cell, goals):
+    return min(abs(cell[0] - goal[0]) + abs(cell[1] - goal[1]) for goal in goals)
+
+
 def get_neighbors(r, c, size, walls):
     result = []
     for dr, dc in [(-1, 0), (0, 1), (1, 0), (0, -1)]:
@@ -15,225 +26,175 @@ def get_neighbors(r, c, size, walls):
     return result
 
 
+class SearchTrace:
+    def __init__(self, goals):
+        self.goals = goals
+        self.explored = []
+        self.explored_g = []
+        self.explored_h = []
+        self.frontier_added = []
+        self.frontier_added_g = []
+        self.frontier_added_h = []
+
+    def expand(self, cell, g):
+        self.explored.append(cell)
+        self.explored_g.append(g)
+        self.explored_h.append(heuristic(cell, self.goals))
+
+    def add_frontier(self, added):
+        self.frontier_added.append([cell for cell, _ in added])
+        self.frontier_added_g.append([g for _, g in added])
+        self.frontier_added_h.append([heuristic(cell, self.goals) for cell, _ in added])
+
+    def result(self, path=None, goal=None, cost=0):
+        return {
+            "explored": self.explored,
+            "explored_g": self.explored_g,
+            "explored_h": self.explored_h,
+            "frontier_added": self.frontier_added,
+            "frontier_added_g": self.frontier_added_g,
+            "frontier_added_h": self.frontier_added_h,
+            "path": path or [],
+            "goal_reached": goal,
+            "path_cost": cost,
+            "expanded": len(self.explored),
+        }
+
+
 def bfs(start, goals, size, walls):
-    queue = deque([(start, [start])])
+    trace = SearchTrace(goals)
+    queue = deque([(start, [start], 0)])
     visited = {start}
-    explored = []
-    frontier_added = []
 
     while queue:
-        cell, path = queue.popleft()
-        explored.append(cell)
+        cell, path, g = queue.popleft()
+        trace.expand(cell, g)
 
         if cell in goals:
-            frontier_added.append([])
-            return {
-                "explored": explored,
-                "frontier_added": frontier_added,
-                "path": path,
-                "goal_reached": cell,
-                "path_cost": len(path) - 1,
-                "expanded": len(explored),
-            }
+            trace.add_frontier([])
+            return trace.result(path, cell, g)
 
         added = []
         for n in get_neighbors(cell[0], cell[1], size, walls):
             if n not in visited:
                 visited.add(n)
-                queue.append((n, path + [n]))
-                added.append(n)
-        frontier_added.append(added)
-  
-    return {
-        "explored": explored,
-        "frontier_added": frontier_added,
-        "path": [],
-        "goal_reached": None,
-        "path_cost": 0, 
-        "expanded": len(explored),
-    }
+                g_n = g + step_cost(cell, n)
+                queue.append((n, path + [n], g_n))
+                added.append((n, g_n))
+        trace.add_frontier(added)
+
+    return trace.result()
 
 
 def dfs(start, goals, size, walls):
-    stack = [(start, [start])]
+    trace = SearchTrace(goals)
+    stack = [(start, [start], 0)]
     visited = {start}
-    explored = []
-    frontier_added = []
 
     while stack:
-        cell, path = stack.pop()
-        explored.append(cell)
+        cell, path, g = stack.pop()
+        trace.expand(cell, g)
 
         if cell in goals:
-            frontier_added.append([])
-            return {
-                "explored": explored,
-                "frontier_added": frontier_added,
-                "path": path,
-                "goal_reached": cell,
-                "path_cost": len(path) - 1,
-                "expanded": len(explored),
-            }
+            trace.add_frontier([])
+            return trace.result(path, cell, g)
 
         added = []
         for neighbor in reversed(get_neighbors(cell[0], cell[1], size, walls)):
             if neighbor not in visited:
                 visited.add(neighbor)
-                stack.append((neighbor, path + [neighbor]))
-                added.append(neighbor)
-        frontier_added.append(added)
+                g_n = g + step_cost(cell, neighbor)
+                stack.append((neighbor, path + [neighbor], g_n))
+                added.append((neighbor, g_n))
+        trace.add_frontier(added)
 
-    return {
-        "explored": explored,
-        "frontier_added": frontier_added,
-        "path": [],
-        "goal_reached": None,
-        "path_cost": 0,
-        "expanded": len(explored),
-    }
+    return trace.result()
 
 
 def ucs(start, goals, size, walls):
+    trace = SearchTrace(goals)
     counter = itertools.count()
     queue = [(0, next(counter), start, [start])]
-    best_cost = {start: 0}
-    explored = []
-    frontier_added = []
+    best_g = {start: 0}
 
     while queue:
-        cost, _, cell, path = heapq.heappop(queue)
-        if cost != best_cost.get(cell):
+        g, _, cell, path = heapq.heappop(queue)
+        if g != best_g.get(cell):
             continue
 
-        explored.append(cell)
+        trace.expand(cell, g)
 
         if cell in goals:
-            frontier_added.append([])
-            return {
-                "explored": explored,
-                "frontier_added": frontier_added,
-                "path": path,
-                "goal_reached": cell,
-                "path_cost": cost,
-                "expanded": len(explored),
-            }
+            trace.add_frontier([])
+            return trace.result(path, cell, g)
 
         added = []
         for neighbor in get_neighbors(cell[0], cell[1], size, walls):
-            next_cost = cost + 1
-            if next_cost < best_cost.get(neighbor, float("inf")):
-                best_cost[neighbor] = next_cost
-                heapq.heappush(
-                    queue,
-                    (next_cost, next(counter), neighbor, path + [neighbor]),
-                )
-                added.append(neighbor)
-        frontier_added.append(added)
+            g_n = g + step_cost(cell, neighbor)
+            if g_n < best_g.get(neighbor, float("inf")):
+                best_g[neighbor] = g_n
+                heapq.heappush(queue, (g_n, next(counter), neighbor, path + [neighbor]))
+                added.append((neighbor, g_n))
+        trace.add_frontier(added)
 
-    return {
-        "explored": explored,
-        "frontier_added": frontier_added,
-        "path": [],
-        "goal_reached": None,
-        "path_cost": 0,
-        "expanded": len(explored),
-    }
-
-
-def manhattan(cell, goals):
-    return min(abs(cell[0] - goal[0]) + abs(cell[1] - goal[1]) for goal in goals)
+    return trace.result()
 
 
 def greedy_best_first(start, goals, size, walls):
+    trace = SearchTrace(goals)
     counter = itertools.count()
-    queue = [(manhattan(start, goals), next(counter), start, [start])]
+    queue = [(heuristic(start, goals), next(counter), start, [start], 0)]
     visited = {start}
-    explored = []
-    frontier_added = []
 
     while queue:
-        _, _, cell, path = heapq.heappop(queue)
-        explored.append(cell)
+        _, _, cell, path, g = heapq.heappop(queue)
+        trace.expand(cell, g)
 
         if cell in goals:
-            frontier_added.append([])
-            return {
-                "explored": explored,
-                "frontier_added": frontier_added,
-                "path": path,
-                "goal_reached": cell,
-                "path_cost": len(path) - 1,
-                "expanded": len(explored),
-            }
+            trace.add_frontier([])
+            return trace.result(path, cell, g)
 
         added = []
         for neighbor in get_neighbors(cell[0], cell[1], size, walls):
             if neighbor not in visited:
                 visited.add(neighbor)
-                heapq.heappush(
-                    queue,
-                    (manhattan(neighbor, goals), next(counter), neighbor, path + [neighbor]),
-                )
-                added.append(neighbor)
-        frontier_added.append(added)
+                g_n = g + step_cost(cell, neighbor)
+                h_n = heuristic(neighbor, goals)
+                heapq.heappush(queue, (h_n, next(counter), neighbor, path + [neighbor], g_n))
+                added.append((neighbor, g_n))
+        trace.add_frontier(added)
 
-    return {
-        "explored": explored,
-        "frontier_added": frontier_added,
-        "path": [],
-        "goal_reached": None,
-        "path_cost": 0,
-        "expanded": len(explored),
-    }
+    return trace.result()
 
 
 def astar(start, goals, size, walls):
+    trace = SearchTrace(goals)
     counter = itertools.count()
-    start_h = manhattan(start, goals)
-    queue = [(start_h, 0, next(counter), start, [start])]
-    best_cost = {start: 0}
-    explored = []
-    frontier_added = []
+    queue = [(0 + heuristic(start, goals), 0, next(counter), start, [start])]
+    best_g = {start: 0}
 
     while queue:
-        _, cost, _, cell, path = heapq.heappop(queue)
-        if cost != best_cost.get(cell):
+        _, g, _, cell, path = heapq.heappop(queue)
+        if g != best_g.get(cell):
             continue
 
-        explored.append(cell)
+        trace.expand(cell, g)
 
         if cell in goals:
-            frontier_added.append([])
-            return {
-                "explored": explored,
-                "frontier_added": frontier_added,
-                "path": path,
-                "goal_reached": cell,
-                "path_cost": cost,
-                "expanded": len(explored),
-            }
+            trace.add_frontier([])
+            return trace.result(path, cell, g)
 
         added = []
         for neighbor in get_neighbors(cell[0], cell[1], size, walls):
-            next_cost = cost + 1
-            if next_cost < best_cost.get(neighbor, float("inf")):
-                best_cost[neighbor] = next_cost
-                priority = next_cost + manhattan(neighbor, goals)
-                heapq.heappush(
-                    queue,
-                    (priority, next_cost, next(counter), neighbor, path + [neighbor]),
-                )
-                added.append(neighbor)
-        frontier_added.append(added)
+            g_n = g + step_cost(cell, neighbor)
+            if g_n < best_g.get(neighbor, float("inf")):
+                best_g[neighbor] = g_n
+                f_n = g_n + heuristic(neighbor, goals)
+                heapq.heappush(queue, (f_n, g_n, next(counter), neighbor, path + [neighbor]))
+                added.append((neighbor, g_n))
+        trace.add_frontier(added)
 
-    return {
-        "explored": explored,
-        "frontier_added": frontier_added,
-        "path": [],
-        "goal_reached": None,
-        "path_cost": 0,
-        "expanded": len(explored),
-    }
+    return trace.result()
 
 
 def main():

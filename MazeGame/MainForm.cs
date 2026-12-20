@@ -1,628 +1,323 @@
-using System;
-using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Windows.Forms;
-using MazeGame.Bridge;
-using MazeGame.Models;
 using System.Diagnostics;
 using System.Text.Json;
+using MazeGame.Animation;
+using MazeGame.Audio;
+using MazeGame.Bridge;
+using MazeGame.Controls;
+using MazeGame.Models;
 using Timer = System.Windows.Forms.Timer;
+
 namespace MazeGame
 {
-    public sealed class DoubleBufferedPanel : Panel
-    {
-        public DoubleBufferedPanel()
-        {
-            SetStyle(
-                ControlStyles.AllPaintingInWmPaint |
-                ControlStyles.UserPaint |
-                ControlStyles.OptimizedDoubleBuffer,
-                true);
-        }
-    }
-
     public partial class MainForm : Form
     {
+        static readonly string[] AlgorithmIds = { "BFS", "DFS", "UCS", "Greedy Best-First", "A*" };
+
+        static readonly Dictionary<string, string> AlgorithmNotes = new()
+        {
+            ["BFS"] = "Expands the shallowest node first (first in, first out).",
+            ["DFS"] = "Expands the deepest node first (last in, first out). The path may not be shortest.",
+            ["UCS"] = "Expands the node with the lowest path cost g(n).",
+            ["Greedy Best-First"] = "Expands the node with the lowest h(n). Fast, but not always shortest.",
+            ["A*"] = "Expands the node with the lowest f(n) = g(n) + h(n). Finds a shortest path.",
+        };
+
+        const string CellKeyNote = "Cells show g(n) top-left and h(n) bottom-right.";
+
+        static char OrderingKey(string algorithm) => algorithm switch
+        {
+            "UCS" => 'g',
+            "Greedy Best-First" => 'h',
+            "A*" => 'f',
+            _ => ' ',
+        };
+
         GridModel model;
-        const int offset = 20;
-        string ScriptPath = "";
+        readonly string scriptPath;
+        readonly string pythonInputPath = Path.Combine(Path.GetTempPath(), "maze_input.json");
 
-        HashSet<(int, int)> pathCells = new();
-        HashSet<(int, int)> exploredCells = new();
-        HashSet<(int, int)> frontierCells = new();
+        readonly HashSet<(int, int)> pathCells = new();
+        readonly HashSet<(int, int)> exploredCells = new();
+        readonly HashSet<(int, int)> frontierCells = new();
 
-        static readonly Color CardColor = Color.FromArgb(22, 29, 46);
-        static readonly Color GridColor = Color.FromArgb(16, 23, 40);
-        static readonly Color EdgeColor = Color.FromArgb(35, 44, 68);
-        static readonly Color FloorColor = Color.FromArgb(27, 36, 56);
-        static readonly Color WallColor = Color.FromArgb(7, 10, 18);
-        static readonly Color AccentColor = Color.FromArgb(76, 141, 255);
-        static readonly Color AccentDeep = Color.FromArgb(47, 98, 224);
-        static readonly Color IdleButton = Color.FromArgb(35, 49, 79);
-        static readonly Color GreenColor = Color.FromArgb(59, 224, 122);
-        static readonly Color GoldColor = Color.FromArgb(255, 201, 60);
-        static readonly Color SalmonColor = Color.FromArgb(255, 122, 107);
-        static readonly Color KhakiColor = Color.FromArgb(232, 217, 138);
-        static readonly Color MutedColor = Color.FromArgb(124, 137, 168);
-        static readonly Color DarkInk = Color.FromArgb(16, 20, 31);
+        CellType selectedTool = CellType.Wall;
+        string selectedAlgorithm = "BFS";
+        readonly GraphiteButton[] toolButtons;
+        readonly GraphiteButton[] algorithmButtons;
 
-        static readonly SolidBrush gridBrush = new SolidBrush(GridColor);
-        static readonly SolidBrush floorBrush = new SolidBrush(FloorColor);
-        static readonly SolidBrush wallBrush = new SolidBrush(WallColor);
-        static readonly SolidBrush startBrush = new SolidBrush(Color.FromArgb(59, 130, 246));
-        static readonly SolidBrush goalBrush = new SolidBrush(GoldColor);
-        static readonly SolidBrush pathBrush = new SolidBrush(GreenColor);
-        static readonly SolidBrush exploredBrush = new SolidBrush(SalmonColor);
-        static readonly SolidBrush frontierBrush = new SolidBrush(KhakiColor);
-        static readonly SolidBrush darkInkBrush = new SolidBrush(DarkInk);
-        static readonly SolidBrush lightInkBrush = new SolidBrush(Color.FromArgb(150, 163, 192));
-        static readonly SolidBrush pathGlowBrush = new SolidBrush(Color.FromArgb(55, 59, 224, 122));
-        static readonly SolidBrush hoverBrush = new SolidBrush(Color.FromArgb(40, 76, 141, 255));
-        static readonly SolidBrush rookBrush = new SolidBrush(Color.FromArgb(244, 247, 255));
-        static readonly SolidBrush rookShadow = new SolidBrush(Color.FromArgb(70, 0, 0, 0));
-        static readonly Pen rookPen = new Pen(DarkInk, 2);
-        static readonly Pen edgePen = new Pen(EdgeColor);
-        static readonly Pen goalPen = new Pen(DarkInk, 2);
-        static readonly Pen hoverPen = new Pen(AccentColor, 2);
+        SearchPlayback? playback;
+        int runId;
+        bool searchRunning;
+        (int Row, int Col)? currentNode;
+        (int Row, int Col)? readoutCell;
+        int[,] gValues;
+        int[,] hValues;
+        readonly List<PlaybackEvent> eventBuffer = new();
 
-        Timer uiTimer = new Timer();
-        (int Row, int Col)? piece;
-        float pieceRow = 0;
-        float pieceCol = 0;
-        int tick = 0;
-        int revealStart = -1000;
-        int hoverRow = -1;
-        int hoverCol = -1;
-        int statusShown = 0;
-        string statusText = "Ready";
-        PaintStroke? stroke;
-        bool strokeChanged;
+        readonly Stopwatch clock = Stopwatch.StartNew();
+        readonly Timer frameTimer = new() { Interval = 15 };
+        double lastFrameMs;
+
+        long stateVersion;
+
+        readonly SoundBank? soundBank;
+        readonly WaveOutPlayer? soundPlayer;
+        readonly SoundCues cues;
 
         public MainForm()
         {
             InitializeComponent();
-            model = new GridModel((int)sizeInput.Value);
+            model = new GridModel(sizeStepper.Value);
+            cellFx = new CellFx[model.Size, model.Size];
+            gValues = NewValueGrid(model.Size);
+            hValues = NewValueGrid(model.Size);
+            scriptPath = FindScript();
 
+            toolButtons = new[] { toolWall, toolStart, toolGoal, toolErase };
+            toolWall.Tag = CellType.Wall;
+            toolStart.Tag = CellType.Start;
+            toolGoal.Tag = CellType.Goal;
+            toolErase.Tag = CellType.Empty;
+
+            algorithmButtons = new[] { algoBfs, algoDfs, algoUcs, algoGreedy, algoAstar };
+            for (int i = 0; i < algorithmButtons.Length; i++) algorithmButtons[i].Tag = AlgorithmIds[i];
+
+            try
+            {
+                soundBank = SoundBank.Create();
+                soundPlayer = new WaveOutPlayer(SoundBank.SampleRate);
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or OutOfMemoryException)
+            {
+                soundBank = null;
+                soundPlayer = null;
+            }
+            cues = new SoundCues(soundBank, soundPlayer is { IsAvailable: true } ? soundPlayer : null);
+
+            ApplyTheme();
+            frameTimer.Tick += FrameTick;
+
+            SelectTool(CellType.Wall);
+            SelectAlgorithm("BFS");
+            UpdateSpeedLabel();
+            UpdateSoundAvailability();
+            UpdateNewGridButton();
+            ClearSearch(animate: false);
+        }
+
+        static string FindScript()
+        {
             string? dir = AppContext.BaseDirectory;
             while (dir != null)
             {
-
                 string p = Path.Combine(dir, "algorithms", "search_algorithms.py");
-                if (File.Exists(p))
-                {
-                    ScriptPath = p;
-                    break;
-                }
+                if (File.Exists(p)) return p;
                 dir = Path.GetDirectoryName(dir);
-
             }
-
-            foreach (CellType type in Enum.GetValues<CellType>())
-            {
-                comboBox1.Items.Add(type);
-            }
-            comboBox1.SelectedIndex = 0;
-            comboBox1.DropDownStyle = ComboBoxStyle.DropDownList;
-
-            algorithmComboBox.Items.AddRange(new object[] { "DFS", "BFS", "UCS", "Greedy Best-First", "A*" });
-            algorithmComboBox.SelectedIndex = 0;
-            algorithmComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            algorithmComboBox.SelectedIndexChanged += algorithmComboBox_SelectedIndexChanged;
-
-            RoundCorners(leftPanel, 16);
-            RoundCorners(resultsPanel, 16);
-            RoundCorners(legendPanel, 14);
-            RoundCorners(gridPanel, 18);
-            RoundCorners(runHost, 14);
-            RoundCorners(button1, 12);
-            RoundCorners(createButton, 9);
-            RoundCorners(resetButton, 8);
-            RoundCorners(clearButton, 8);
-            RoundCorners(logoPanel, 9);
-            RoundCorners(statusDot, 4);
-
-            ClearSearch();
-            revealStart = tick;
-
-            uiTimer.Interval = 60;
-            uiTimer.Tick += uiTimer_Tick;
-            uiTimer.Start();
+            return "";
         }
 
-        private void RoundCorners(Control c, int radius)
+        void ApplyTheme()
         {
-            c.Region = new Region(RoundRect(new Rectangle(0, 0, c.Width, c.Height), radius));
+            BackColor = Theme.Window;
+            ForeColor = Theme.Text;
+            sidebar.BackColor = Theme.Panel;
+            gridPanel.BackColor = Theme.Window;
+
+            foreach (var section in new[] { mazeSection, algorithmSection, playbackSection })
+            {
+                section.Font = Theme.Section;
+                section.ForeColor = Theme.TextMuted;
+            }
+            foreach (var caption in new[] { sizeCaption, speedCaption, soundCaption })
+            {
+                caption.Font = Theme.Body;
+                caption.ForeColor = Theme.TextSecondary;
+            }
+            speedValue.Font = Theme.Body;
+            speedValue.ForeColor = Theme.Text;
+            algorithmInfo.Font = Theme.Small;
+            algorithmInfo.ForeColor = Theme.TextMuted;
+            shortcutHint.Font = Theme.Small;
+            shortcutHint.ForeColor = Theme.TextMuted;
+
+            toolWall.SwatchColor = Theme.Required.Obstacle;
+            toolStart.SwatchColor = Theme.Required.Start;
+            toolGoal.SwatchColor = Theme.Required.Goal;
         }
 
-        static GraphicsPath RoundRect(Rectangle r, int radius)
+        protected override void OnHandleCreated(EventArgs e)
         {
-            int d = radius * 2;
-            GraphicsPath path = new GraphicsPath();
-            path.AddArc(r.X, r.Y, d, d, 180, 90);
-            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
+            base.OnHandleCreated(e);
+            WindowChrome.Apply(Handle, Theme.Window, Theme.TextSecondary, Theme.Border);
         }
 
-        static Color Blend(Color a, Color b, float t)
+        protected override void OnFormClosed(FormClosedEventArgs e)
         {
-            return Color.FromArgb(
-                (int)(a.R + (b.R - a.R) * t),
-                (int)(a.G + (b.G - a.G) * t),
-                (int)(a.B + (b.B - a.B) * t));
+            frameTimer.Stop();
+            cues.Cancel();
+            soundPlayer?.Dispose();
+            soundBank?.Dispose();
+            base.OnFormClosed(e);
         }
 
-        private float RevealAmount()
+        void sidebar_Paint(object? sender, PaintEventArgs e)
         {
-            float t = (tick - revealStart) / 11f;
-            if (t < 0) t = 0;
-            if (t > 1) t = 1;
-            return t;
+            using var pen = new Pen(Theme.Border);
+            e.Graphics.DrawLine(pen, sidebar.Width - 1, 0, sidebar.Width - 1, sidebar.Height);
         }
 
-        private bool GlowReady()
+        void SelectTool(CellType tool)
         {
-            return button1.Enabled && model.Start != null && model.Goals.Count > 0;
-        }
-
-        private void uiTimer_Tick(object? sender, EventArgs e)
-        {
-            tick++;
-
-            if (RevealAmount() < 1f) gridPanel.Invalidate();
-
-            if (GlowReady())
-            {
-                float phase = (float)((Math.Sin(tick * 0.12) + 1) / 2);
-                button1.BackColor = Blend(AccentDeep, AccentColor, phase);
-                runHost.Invalidate();
-            }
-            else if (button1.BackColor != IdleButton)
-            {
-                button1.BackColor = IdleButton;
-            }
-
-            if (!button1.Enabled && statusText != "Searching the maze")
-            {
-                SetStatus("Searching the maze", AccentColor);
-            }
-
-            if (piece != null)
-            {
-                float dr = piece.Value.Row - pieceRow;
-                float dc = piece.Value.Col - pieceCol;
-
-                if (Math.Abs(dr) + Math.Abs(dc) > 3f)
-                {
-                    pieceRow = piece.Value.Row;
-                    pieceCol = piece.Value.Col;
-                }
-                else
-                {
-                    pieceRow += dr * 0.55f;
-                    pieceCol += dc * 0.55f;
-                }
-
-                if (Math.Abs(piece.Value.Row - pieceRow) + Math.Abs(piece.Value.Col - pieceCol) > 0.02f)
-                {
-                    gridPanel.Invalidate();
-                }
-            }
-
-            if (statusShown < statusText.Length)
-            {
-                statusShown += 2;
-                if (statusShown > statusText.Length) statusShown = statusText.Length;
-                statusLabel.Text = statusText.Substring(0, statusShown);
-            }
-        }
-
-        private void SetStatus(string text, Color dot)
-        {
-            statusText = text;
-            statusShown = 0;
-            statusLabel.Text = "";
-            statusDot.BackColor = dot;
-        }
-
-        private void gridPanel_Paint(object sender, PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-
-            using (GraphicsPath card = RoundRect(new Rectangle(0, 0, gridPanel.Width - 1, gridPanel.Height - 1), 18))
-            {
-                g.FillPath(gridBrush, card);
-                g.DrawPath(edgePen, card);
-            }
-
-            int cellSize = GetCellSize();
-            if (cellSize <= 0) return;
-
-            bool showHeuristics = IsHeuristicAlgorithmSelected() && model.Goals.Count > 0;
-            using var heuristicFont = new Font(Font.FontFamily, Math.Max(6, Math.Min(9, cellSize * 0.45f)), FontStyle.Bold);
-            using var heuristicFormat = new StringFormat
-            {
-                Alignment = StringAlignment.Center,
-                LineAlignment = StringAlignment.Center
-            };
-
-            foreach (var cell in pathCells)
-            {
-                int px = offset + cell.Item2 * cellSize;
-                int py = offset + cell.Item1 * cellSize;
-                using (GraphicsPath halo = RoundRect(new Rectangle(px - 2, py - 2, cellSize + 4, cellSize + 4), Math.Max(4, cellSize / 5)))
-                {
-                    g.FillPath(pathGlowBrush, halo);
-                }
-            }
-
-            float reveal = RevealAmount();
-
-            for (int r = 0; r < model.Size; r++)
-            {
-                for (int c = 0; c < model.Size; c++)
-                {
-                    int x = offset + c * cellSize;
-                    int y = offset + r * cellSize;
-
-                    Brush brush;
-                    if (model.Cells[r, c] == CellType.Wall)
-                        brush = wallBrush;
-                    else if (model.Cells[r, c] == CellType.Start)
-                        brush = startBrush;
-                    else if (model.Cells[r, c] == CellType.Goal)
-                        brush = goalBrush;
-                    else if (pathCells.Contains((r, c)))
-                        brush = pathBrush;
-                    else if (exploredCells.Contains((r, c)))
-                        brush = exploredBrush;
-                    else if (frontierCells.Contains((r, c)))
-                        brush = frontierBrush;
-                    else
-                        brush = floorBrush;
-
-                    float t = reveal * 1.9f - (r + c) * 0.05f;
-                    if (t < 0) t = 0;
-                    if (t > 1) t = 1;
-
-                    int grow = (int)((cellSize - 4) * (0.35f + 0.65f * t));
-                    if (grow < 3) continue;
-
-                    int gx = x + (cellSize - grow) / 2;
-                    int gy = y + (cellSize - grow) / 2;
-                    int radius = Math.Max(3, Math.Min(grow / 6, grow / 2));
-
-                    using (GraphicsPath tile = RoundRect(new Rectangle(gx, gy, grow, grow), radius))
-                    {
-                        g.FillPath(brush, tile);
-                    }
-
-                    if (model.Cells[r, c] == CellType.Start)
-                    {
-                        int cx = x + cellSize / 2;
-                        int cy = y + cellSize / 2;
-                        int s = Math.Max(3, cellSize / 6);
-                        Point[] play = {
-                            new Point(cx - s / 2, cy - s),
-                            new Point(cx + s, cy),
-                            new Point(cx - s / 2, cy + s)
-                        };
-                        g.FillPolygon(Brushes.White, play);
-                    }
-
-                    if (model.Cells[r, c] == CellType.Goal)
-                    {
-                        int cx = x + cellSize / 2;
-                        int cy = y + cellSize / 2;
-                        int rr = Math.Max(4, cellSize / 4);
-                        g.DrawEllipse(goalPen, cx - rr, cy - rr, rr * 2, rr * 2);
-                        g.FillEllipse(darkInkBrush, cx - rr / 2, cy - rr / 2, rr, rr);
-
-                        if (model.Goals.Count > 1)
-                        {
-                            int index = model.Goals.IndexOf((r, c)) + 1;
-                            g.DrawString("G" + index, Font, darkInkBrush, x + 3, y + 2);
-                        }
-                    }
-
-                    if (showHeuristics)
-                    {
-                        int heuristic = model.Goals.Min(goal =>
-                            Math.Abs(r - goal.Row) + Math.Abs(c - goal.Col));
-                        g.DrawString(
-                            heuristic.ToString(),
-                            heuristicFont,
-                            brush == floorBrush ? lightInkBrush : darkInkBrush,
-                            new RectangleF(x, y, cellSize, cellSize),
-                            heuristicFormat);
-                    }
-                }
-            }
-
-            if (hoverRow >= 0 && hoverCol >= 0 && hoverRow < model.Size && hoverCol < model.Size)
-            {
-                int hx = offset + hoverCol * cellSize;
-                int hy = offset + hoverRow * cellSize;
-                int hr = Math.Max(3, cellSize / 6);
-                using (GraphicsPath hot = RoundRect(new Rectangle(hx + 1, hy + 1, cellSize - 2, cellSize - 2), hr))
-                {
-                    g.FillPath(hoverBrush, hot);
-                    g.DrawPath(hoverPen, hot);
-                }
-            }
-
-            if (piece != null)
-            {
-                int px = offset + (int)(pieceCol * cellSize);
-                int py = offset + (int)(pieceRow * cellSize);
-                DrawRook(g, px, py, cellSize);
-            }
-        }
-
-        private void DrawRook(Graphics g, int x, int y, int cellSize)
-        {
-            if (cellSize < 16) return;
-
-            int w = Math.Max(10, cellSize / 2);
-            int h = Math.Max(12, cellSize * 3 / 5);
-            int left = x + (cellSize - w) / 2;
-            int top = y + (cellSize - h) / 2;
-
-            int baseH = Math.Max(3, h / 6);
-            int barH = Math.Max(2, h / 6);
-            int teethH = Math.Max(3, h / 5);
-            int toothW = Math.Max(3, w / 4);
-            int bodyTop = top + teethH + barH;
-            int bodyBottom = top + h - baseH;
-
-            g.FillEllipse(rookShadow, left - 2, top + h - baseH, w + 4, baseH + 3);
-
-            g.FillRectangle(rookBrush, left, top + h - baseH, w, baseH);
-            g.DrawRectangle(rookPen, left, top + h - baseH, w, baseH);
-
-            Point[] body = {
-                new Point(left + w / 5, bodyTop),
-                new Point(left + w - w / 5, bodyTop),
-                new Point(left + w - w / 8, bodyBottom),
-                new Point(left + w / 8, bodyBottom)
-            };
-            g.FillPolygon(rookBrush, body);
-            g.DrawPolygon(rookPen, body);
-
-            g.FillRectangle(rookBrush, left, top + teethH, w, barH);
-            g.DrawRectangle(rookPen, left, top + teethH, w, barH);
-
-            g.FillRectangle(rookBrush, left, top, toothW, teethH);
-            g.FillRectangle(rookBrush, left + (w - toothW) / 2, top, toothW, teethH);
-            g.FillRectangle(rookBrush, left + w - toothW, top, toothW, teethH);
-            g.DrawRectangle(rookPen, left, top, toothW, teethH);
-            g.DrawRectangle(rookPen, left + (w - toothW) / 2, top, toothW, teethH);
-            g.DrawRectangle(rookPen, left + w - toothW, top, toothW, teethH);
-        }
-
-        private void legendPanel_Paint(object sender, PaintEventArgs e)
-        {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-
-            string[] names = { "Start", "Goal", "Wall", "Path", "Explored", "Frontier" };
-            Brush[] colors = { startBrush, goalBrush, wallBrush, pathBrush, exploredBrush, frontierBrush };
-
-            for (int i = 0; i < names.Length; i++)
-            {
-                int x = 14 + i * 83;
-                int y = 19;
-
-                using (GraphicsPath swatch = RoundRect(new Rectangle(x, y, 14, 14), 4))
-                {
-                    e.Graphics.FillPath(colors[i], swatch);
-                }
-                e.Graphics.DrawString(names[i], legendPanel.Font, lightInkBrush, x + 21, y + 1);
-            }
-        }
-
-        private void logoPanel_Paint(object sender, PaintEventArgs e)
-        {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-
-            using (Pen path = new Pen(Color.White, 2))
-            {
-                e.Graphics.DrawLine(path, 9, 21, 15, 21);
-                e.Graphics.DrawLine(path, 15, 21, 15, 9);
-                e.Graphics.DrawLine(path, 15, 9, 21, 9);
-            }
-            e.Graphics.FillEllipse(Brushes.White, 6, 18, 6, 6);
-            e.Graphics.FillEllipse(Brushes.White, 18, 6, 6, 6);
-        }
-
-        private void runHost_Paint(object sender, PaintEventArgs e)
-        {
-            if (!GlowReady()) return;
-
-            float phase = (float)((Math.Sin(tick * 0.12) + 1) / 2);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-
-            for (int i = 0; i < 4; i++)
-            {
-                int alpha = (int)((14 + 62 * phase) / (i + 1));
-                using (Pen glow = new Pen(Color.FromArgb(alpha, AccentColor), 2))
-                {
-                    using (GraphicsPath halo = RoundRect(new Rectangle(4 - i, 4 - i, runHost.Width - 8 + i * 2, runHost.Height - 8 + i * 2), 12 + i))
-                    {
-                        e.Graphics.DrawPath(glow, halo);
-                    }
-                }
-            }
-        }
-
-        private void algorithmComboBox_SelectedIndexChanged(object? sender, EventArgs e)
-        {
-            heuristicInfoLabel.Visible = IsHeuristicAlgorithmSelected();
+            selectedTool = tool;
+            foreach (var b in toolButtons) b.Checked = (CellType)b.Tag! == tool;
             gridPanel.Invalidate();
         }
 
-        private bool IsHeuristicAlgorithmSelected()
+        void SelectAlgorithm(string id)
         {
-            string? algorithm = algorithmComboBox.SelectedItem?.ToString();
-            return algorithm == "A*" || algorithm == "Greedy Best-First";
-        }
-
-        private void createButton_Click(object sender, EventArgs e)
-        {
-            ResetGrid((int)sizeInput.Value);
-        }
-
-        private void resetButton_Click(object sender, EventArgs e)
-        {
-            ResetGrid(model.Size);
-        }
-
-        private void clearButton_Click(object sender, EventArgs e)
-        {
-            ClearSearch();
+            selectedAlgorithm = id;
+            foreach (var b in algorithmButtons) b.Checked = (string)b.Tag! == id;
+            algorithmInfo.Text = IsHeuristicAlgorithm(id) ? AlgorithmNotes[id] + "\n\n" + CellKeyNote : AlgorithmNotes[id];
+            if (!IsBusy) resultsView.SetAlgorithm(id);
+            resultsView.ShowCellKey = IsHeuristicAlgorithm(id);
+            UpdateNodeReadout();
             gridPanel.Invalidate();
         }
 
-        private void ResetGrid(int size)
+        static bool IsHeuristicAlgorithm(string id) => id is "A*" or "Greedy Best-First";
+
+        void toolButton_Click(object? sender, EventArgs e)
+        {
+            if (sender is GraphiteButton { Tag: CellType tool }) SelectTool(tool);
+        }
+
+        void algorithmButton_Click(object? sender, EventArgs e)
+        {
+            if (sender is not GraphiteButton { Tag: string id } || IsBusy) return;
+            if (id == selectedAlgorithm) return;
+            SelectAlgorithm(id);
+            if (pathCells.Count > 0 || exploredCells.Count > 0) ClearSearch(animate: true);
+        }
+
+        void sizeStepper_ValueChanged(object? sender, EventArgs e) => UpdateNewGridButton();
+
+        void UpdateNewGridButton()
+        {
+            int v = sizeStepper.Value;
+            newGridButton.Text = v == model.Size ? "Reset grid" : $"Create {v} × {v} grid";
+        }
+
+        void newGridButton_Click(object? sender, EventArgs e)
+        {
+            if (IsBusy) return;
+            ResetGrid(sizeStepper.Value);
+        }
+
+        void ResetGrid(int size)
         {
             EndStroke();
+            ClearSearch(animate: false);
             model = new GridModel(size);
-            ClearSearch();
+            cellFx = new CellFx[size, size];
+            gValues = NewValueGrid(size);
+            hValues = NewValueGrid(size);
             hoverRow = -1;
             hoverCol = -1;
-            revealStart = tick;
+            UpdateNewGridButton();
+            UpdateRunState();
             gridPanel.Invalidate();
         }
 
-        private void gridPanel_Resize(object sender, EventArgs e)
+        void speedSlider_ValueChanged(object? sender, EventArgs e) => UpdateSpeedLabel();
+
+        void UpdateSpeedLabel()
         {
-            gridPanel.Invalidate();
+            double ms = speedSlider.MsPerStep;
+            speedValue.Text = (ms >= 20 ? Math.Round(ms / 5) * 5 : Math.Round(ms)) + " ms per step";
         }
 
-        private void sizeInput_KeyDown(object sender, KeyEventArgs e)
+        void soundToggle_CheckedChanged(object? sender, EventArgs e)
         {
-            if (e.KeyCode == Keys.Enter)
+            cues.Enabled = soundToggle.Checked;
+            if (!soundToggle.Checked) soundPlayer?.StopAll();
+        }
+
+        void UpdateSoundAvailability()
+        {
+            bool available = soundPlayer is { IsAvailable: true } && soundBank != null;
+            soundToggle.Enabled = available;
+            if (!available)
             {
-                createButton.PerformClick();
-                e.SuppressKeyPress = true;
+                soundToggle.Checked = false;
+                soundCaption.Text = "Sound unavailable";
+            }
+            cues.Enabled = available && soundToggle.Checked;
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            switch (keyData)
+            {
+                case Keys.Space:
+                    RunOrSkip();
+                    return true;
+                case Keys.Escape when IsPlaying:
+                    SkipToEnd();
+                    return true;
+                case Keys.D1 or Keys.NumPad1 when !IsBusy: SelectTool(CellType.Wall); return true;
+                case Keys.D2 or Keys.NumPad2 when !IsBusy: SelectTool(CellType.Start); return true;
+                case Keys.D3 or Keys.NumPad3 when !IsBusy: SelectTool(CellType.Goal); return true;
+                case Keys.D4 or Keys.NumPad4 when !IsBusy: SelectTool(CellType.Empty); return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        bool IsPlaying => playback != null && !playback.IsFinished;
+        bool IsBusy => searchRunning || IsPlaying;
+
+        void runButton_Click(object? sender, EventArgs e) => RunOrSkip();
+
+        void clearButton_Click(object? sender, EventArgs e)
+        {
+            if (searchRunning) return;
+            ClearSearch(animate: true);
+        }
+
+        void RunOrSkip()
+        {
+            if (IsPlaying) SkipToEnd();
+            else _ = StartSearchAsync();
+        }
+
+        void UpdateRunState()
+        {
+            if (IsBusy) return;
+            bool ready = model.Start != null && model.Goals.Count > 0;
+            runButton.Style = ready ? GraphiteButtonStyle.Primary : GraphiteButtonStyle.Secondary;
+            if (pathCells.Count == 0 && exploredCells.Count == 0)
+            {
+                if (ready) resultsView.SetStatus("Ready to run", StatusTone.Neutral);
+                else resultsView.SetStatus(MissingSetupMessage(), StatusTone.Hint);
             }
         }
 
-        private int GetCellSize()
+        string MissingSetupMessage() =>
+            model.Start == null && model.Goals.Count == 0 ? "Place a start and a goal"
+            : model.Start == null ? "Place a start"
+            : "Place at least one goal";
+
+        async Task StartSearchAsync()
         {
-            return (Math.Min(gridPanel.Width, gridPanel.Height) - 2 * offset) / model.Size;
-        }
-
-        private void gridPanel_MouseDown(object sender, MouseEventArgs e)
-        {
-            if (e.Button != MouseButtons.Left) return;
-            if (GetCellSize() <= 0 || comboBox1.SelectedItem is not CellType tool) return;
-
-            this.ActiveControl = null;
-
-            gridPanel.Capture = true;
-
-            var (gx, gy) = ToGridUnits(e.Location);
-            stroke = new PaintStroke(model, tool, gx, gy);
-            ApplyStrokeResult(stroke.Begin());
-        }
-
-        private void gridPanel_MouseMove(object sender, MouseEventArgs e)
-        {
-            TrackHover(e);
-
-            if (stroke == null) return;
-
-            if ((MouseButtons & MouseButtons.Left) == 0)
+            if (searchRunning) return;
+            if (model.Start == null || model.Goals.Count == 0)
             {
-                EndStroke();
+                resultsView.SetStatus(MissingSetupMessage() + " to run", StatusTone.Hint);
                 return;
             }
-
-            var (gx, gy) = ToGridUnits(e.Location);
-            ApplyStrokeResult(stroke.MoveTo(gx, gy));
-        }
-
-        private void gridPanel_MouseUp(object sender, MouseEventArgs e)
-        {
-            if (e.Button == MouseButtons.Left) EndStroke();
-        }
-
-        private void gridPanel_MouseCaptureChanged(object? sender, EventArgs e)
-        {
-            if (!gridPanel.Capture) EndStroke();
-        }
-
-        private void EndStroke()
-        {
-            if (stroke == null) return;
-            stroke = null;
-            strokeChanged = false;
-            if (gridPanel.Capture) gridPanel.Capture = false;
-        }
-
-        private void ApplyStrokeResult(bool changed)
-        {
-            if (!changed) return;
-
-            if (!strokeChanged)
+            if (scriptPath.Length == 0)
             {
-                strokeChanged = true;
-                ClearSearch();
-            }
-            gridPanel.Invalidate();
-        }
-
-        private (double X, double Y) ToGridUnits(Point p)
-        {
-            double cellSize = GetCellSize();
-            return ((p.X - offset) / cellSize, (p.Y - offset) / cellSize);
-        }
-
-        private void gridPanel_MouseLeave(object sender, EventArgs e)
-        {
-            hoverRow = -1;
-            hoverCol = -1;
-            gridPanel.Invalidate();
-        }
-
-        private void TrackHover(MouseEventArgs e)
-        {
-            int cellSize = GetCellSize();
-            int row = -1;
-            int col = -1;
-
-            if (cellSize > 0 && e.X >= offset && e.Y >= offset)
-            {
-                col = (e.X - offset) / cellSize;
-                row = (e.Y - offset) / cellSize;
-                if (col >= model.Size || row >= model.Size)
-                {
-                    row = -1;
-                    col = -1;
-                }
-            }
-
-            if (row != hoverRow || col != hoverCol)
-            {
-                hoverRow = row;
-                hoverCol = col;
-                gridPanel.Invalidate();
-            }
-        }
-
-        private async void button1_Click(object sender, EventArgs e)
-        {
-            if (model.Start == null)
-            {
-                MessageBox.Show("Choose a start cell first.");
-                return;
-            }
-            if (model.Goals.Count == 0)
-            {
-                MessageBox.Show("Choose at least one goal.");
+                resultsView.SetStatus("Couldn't find search_algorithms.py", StatusTone.Failure);
                 return;
             }
 
@@ -637,140 +332,367 @@ namespace MazeGame
                 size = model.Size,
                 start = new[] { model.Start.Value.Row, model.Start.Value.Col },
                 goals = model.Goals.Select(g => new[] { g.Row, g.Col }).ToList(),
-                walls = walls,
-                algorithm = (string)algorithmComboBox.SelectedItem!
+                walls,
+                algorithm = selectedAlgorithm,
             };
 
-            string inputPath = Path.Combine(Path.GetTempPath(), "maze_input.json");
-            File.WriteAllText(inputPath, JsonSerializer.Serialize(input));
+            ClearSearch(animate: true);
+            searchRunning = true;
+            SetEditingLocked(true);
+            runButton.Style = GraphiteButtonStyle.Secondary;
+            resultsView.SetAlgorithm(selectedAlgorithm);
+            resultsView.SetStatus("Searching…", StatusTone.Busy);
 
-            var info = new ProcessStartInfo("python", $"\"{ScriptPath}\" \"{inputPath}\"")
+            (int ExitCode, string Output, string Error) run;
+            try
+            {
+                string json = JsonSerializer.Serialize(input);
+                run = await Task.Run(() => RunPython(json));
+            }
+            catch (Exception ex)
+            {
+                searchRunning = false;
+                SetEditingLocked(false);
+                resultsView.SetStatus("Couldn't start Python", StatusTone.Failure);
+                MessageBox.Show(this, "Couldn't start Python: " + ex.Message, "Maze Search Game", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            searchRunning = false;
+            if (run.ExitCode != 0)
+            {
+                SetEditingLocked(false);
+                resultsView.SetStatus("The search script failed", StatusTone.Failure);
+                MessageBox.Show(this, run.Error, "Python error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            SearchResult? result;
+            try { result = JsonSerializer.Deserialize<SearchResult>(run.Output); }
+            catch (JsonException) { result = null; }
+            if (result == null)
+            {
+                SetEditingLocked(false);
+                resultsView.SetStatus("The search script returned no result", StatusTone.Failure);
+                return;
+            }
+
+            StartPlayback(result);
+        }
+
+        (int, string, string) RunPython(string json)
+        {
+            File.WriteAllText(pythonInputPath, json);
+            var info = new ProcessStartInfo("python", $"\"{scriptPath}\" \"{pythonInputPath}\"")
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
-                CreateNoWindow = true
+                CreateNoWindow = true,
             };
+            using var p = Process.Start(info)!;
+            var stderr = p.StandardError.ReadToEndAsync();
+            string output = p.StandardOutput.ReadToEnd();
+            p.WaitForExit();
+            return (p.ExitCode, output, stderr.Result);
+        }
 
-            string output, error;
-            int exitCode;
-            try
+        void StartPlayback(SearchResult result)
+        {
+            ClearSearch(animate: false);
+            runId++;
+            playback = new SearchPlayback(result);
+            cues.BeginRun(runId);
+
+            SetEditingLocked(true);
+            runButton.Style = GraphiteButtonStyle.Secondary;
+            runButton.Text = "Skip to end";
+            resultsView.SetAlgorithm(result.Algorithm);
+            resultsView.SetStatus("Exploring nodes…", StatusTone.Busy);
+            ShowLiveMetrics();
+
+            lastFrameMs = Now;
+            frameTimer.Start();
+            FrameTick(null, EventArgs.Empty);
+        }
+
+        void FrameTick(object? sender, EventArgs e)
+        {
+            double now = Now;
+            double elapsed = Math.Min(now - lastFrameMs, 100);
+            lastFrameMs = now;
+
+            bool changed = false;
+            if (playback != null && !playback.IsFinished)
             {
-                using var p = Process.Start(info)!;
-                output = p.StandardOutput.ReadToEnd();
-                error = p.StandardError.ReadToEnd();
-                p.WaitForExit();
-                exitCode = p.ExitCode;
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show("Couldn't start Python: " + ex.Message);
-                return;
-            }
-
-            if (exitCode != 0)
-            {
-                MessageBox.Show(error, "Python error");
-                return;
-            }
-
-            var result = JsonSerializer.Deserialize<SearchResult>(output)!;
-
-            ClearSearch();
-            gridPanel.Invalidate();
-
-            button1.Enabled = false;
-            int delay = speedSlider.Value;
-
-            for (int i = 0; i < result.Explored.Count; i++)
-            {
-                var cell = result.Explored[i];
-                var explored = (cell[0], cell[1]);
-                frontierCells.Remove(explored);
-                exploredCells.Add(explored);
-
-                if (i < result.FrontierAdded.Count)
+                eventBuffer.Clear();
+                playback.Advance(elapsed, speedSlider.MsPerStep, eventBuffer);
+                if (eventBuffer.Count > 0)
                 {
-                    foreach (var added in result.FrontierAdded[i])
-                    {
-                        var frontier = (added[0], added[1]);
-                        if (!exploredCells.Contains(frontier) && !pathCells.Contains(frontier))
-                            frontierCells.Add(frontier);
-                    }
+                    ApplyEvents(eventBuffer, now, instant: false);
+                    changed = true;
                 }
-
-                piece = explored;
-                gridPanel.Invalidate();
-                await Task.Delay(delay);
             }
 
-            frontierCells.Clear();
-
-            foreach (var cell in result.Path)
+            bool effects = BoardEffectsActive(now);
+            if (changed || effects || IsPlaying)
             {
-                var path = (cell[0], cell[1]);
-                exploredCells.Remove(path);
-                pathCells.Add(path);
-                piece = path;
                 gridPanel.Invalidate();
-                await Task.Delay(delay);
+                gridPanel.Update();
             }
 
-            button1.Enabled = true;
-            ShowResults(result);
+            if (!IsPlaying && !effects) frameTimer.Stop();
+        }
+
+        void EnsureFrameTimer()
+        {
+            if (frameTimer.Enabled) return;
+            lastFrameMs = Now;
+            frameTimer.Start();
+        }
+
+        void ApplyEvents(List<PlaybackEvent> events, double now, bool instant)
+        {
+            var pb = playback!;
+            var result = pb.Result;
+            int run = runId;
+            stateVersion++;
+
+            foreach (var ev in events)
+            {
+                var cell = (ev.Row, ev.Col);
+                switch (ev.Kind)
+                {
+                    case PlaybackEventKind.NodeExplored:
+                        if (!instant) BeginCellFx(ev.Row, ev.Col, now);
+                        frontierCells.Remove(cell);
+                        exploredCells.Add(cell);
+                        SetNodeValues(ev.Row, ev.Col, result.ExploredG, result.ExploredH, ev.Index);
+                        if (ev.Index < result.FrontierAdded.Count)
+                        {
+                            var added = result.FrontierAdded[ev.Index];
+                            for (int j = 0; j < added.Count; j++)
+                            {
+                                var f = (added[j][0], added[j][1]);
+                                if (exploredCells.Contains(f) || pathCells.Contains(f)) continue;
+                                if (ev.Index < result.FrontierAddedG.Count)
+                                    SetNodeValues(f.Item1, f.Item2, result.FrontierAddedG[ev.Index], result.FrontierAddedH.ElementAtOrDefault(ev.Index), j);
+                                if (frontierCells.Contains(f)) continue;
+                                if (!instant) BeginCellFx(f.Item1, f.Item2, now);
+                                frontierCells.Add(f);
+                            }
+                        }
+                        currentNode = cell;
+                        readoutCell = cell;
+                        if (!instant)
+                            cues.Raise(CueKind.NodeExplored, run, stateVersion, now, (double)(ev.Index + 1) / pb.ExploredTotal);
+                        break;
+
+                    case PlaybackEventKind.PathStep:
+                        if (ev.Index == 0)
+                        {
+                            foreach (var f in frontierCells.ToList())
+                            {
+                                if (!instant) BeginCellFx(f.Item1, f.Item2, now);
+                                frontierCells.Remove(f);
+                                gValues[f.Item1, f.Item2] = -1;
+                                hValues[f.Item1, f.Item2] = -1;
+                            }
+                            currentNode = null;
+                        }
+                        if (!instant) BeginCellFx(ev.Row, ev.Col, now, PathFadeMs);
+                        exploredCells.Remove(cell);
+                        pathCells.Add(cell);
+                        readoutCell = cell;
+                        break;
+
+                    case PlaybackEventKind.GoalReached:
+                        StartGoalPulse(ev.Row, ev.Col, now);
+                        cues.Raise(CueKind.GoalReached, run, stateVersion, now);
+                        break;
+
+                    case PlaybackEventKind.Finished:
+                        OnPlaybackFinished();
+                        break;
+                }
+            }
+
+            if (!pb.IsFinished)
+            {
+                resultsView.SetStatus(pb.ExploredShown < pb.ExploredTotal ? "Exploring nodes…" : "Tracing the path…", StatusTone.Busy);
+                ShowLiveMetrics();
+            }
+            UpdateNodeReadout();
+        }
+
+        void SetNodeValues(int r, int c, List<int>? g, List<int>? h, int index)
+        {
+            if (g != null && index < g.Count) gValues[r, c] = g[index];
+            if (h != null && index < h.Count) hValues[r, c] = h[index];
+        }
+
+        int Heuristic(int r, int c)
+        {
+            if (model.Goals.Count == 0) return -1;
+            int best = int.MaxValue;
+            foreach (var goal in model.Goals) best = Math.Min(best, Math.Abs(r - goal.Row) + Math.Abs(c - goal.Col));
+            return best;
+        }
+
+        int GValue(int r, int c) => gValues[r, c];
+        int HValue(int r, int c) => hValues[r, c] >= 0 ? hValues[r, c] : Heuristic(r, c);
+
+        void UpdateNodeReadout()
+        {
+            (int Row, int Col)? cell = null;
+            string caption = "";
+            if (IsPlaying)
+            {
+                cell = readoutCell;
+                caption = playback!.ExploredShown < playback.ExploredTotal ? "expanding" : "on the path";
+            }
+            else if (model.InBounds(hoverRow, hoverCol) && model.Cells[hoverRow, hoverCol] != CellType.Wall)
+            {
+                cell = (hoverRow, hoverCol);
+            }
+            else if (readoutCell != null)
+            {
+                cell = readoutCell;
+                caption = model.Cells[readoutCell.Value.Row, readoutCell.Value.Col] == CellType.Goal ? "goal" : "";
+            }
+
+            if (cell is not (int r, int c) || !model.InBounds(r, c))
+            {
+                resultsView.SetNode(null, model.Goals.Count == 0 ? "Place a goal to see h(n)." : null);
+                return;
+            }
+            int g = GValue(r, c), h = HValue(r, c);
+            if (model.Cells[r, c] == CellType.Start) g = 0;
+            resultsView.SetNode(new NodeReadout(r, c, g >= 0 ? g : null, h >= 0 ? h : null, OrderingKey(selectedAlgorithm), caption));
+        }
+
+        void SkipToEnd()
+        {
+            if (!IsPlaying) return;
+            eventBuffer.Clear();
+            playback!.SkipToEnd(eventBuffer);
+            ApplyEvents(eventBuffer, Now, instant: true);
+            EnsureFrameTimer();
             gridPanel.Invalidate();
         }
 
-        private void ClearSearch()
+        void OnPlaybackFinished()
         {
+            currentNode = null;
+            runButton.Text = "Run search";
+            SetEditingLocked(false);
+            ShowResults(playback!.Result);
+        }
+
+        void SetEditingLocked(bool locked)
+        {
+            foreach (var b in toolButtons) b.Enabled = !locked;
+            foreach (var b in algorithmButtons) b.Enabled = !locked;
+            sizeStepper.Enabled = !locked;
+            newGridButton.Enabled = !locked;
+            clearButton.Enabled = !searchRunning;
+            if (locked) EndStroke();
+            else UpdateRunState();
+            gridPanel.Invalidate();
+        }
+
+        void ClearSearch(bool animate)
+        {
+            bool wasPlaying = IsPlaying;
+            playback = null;
+            runId++;
+            cues.Cancel();
+
+            double now = Now;
+            if (animate)
+            {
+                foreach (var c in exploredCells.Concat(frontierCells).Concat(pathCells).ToList())
+                    BeginCellFx(c.Item1, c.Item2, now);
+                EnsureFrameTimer();
+            }
+            else
+            {
+                Array.Clear(cellFx);
+            }
+            goalPulseStart = double.NegativeInfinity;
+
             pathCells.Clear();
             exploredCells.Clear();
             frontierCells.Clear();
-            resultsLabel.Text = "";
-            piece = null;
-            resultsAlgoLabel.Text = algorithmComboBox.SelectedItem?.ToString() ?? "";
-            SetStatus("Ready", MutedColor);
+            currentNode = null;
+            readoutCell = null;
+            ClearValueGrid(gValues);
+            ClearValueGrid(hValues);
+            stateVersion++;
+
+            runButton.Text = "Run search";
+            if (wasPlaying) SetEditingLocked(false);
+            resultsView.SetAlgorithm(selectedAlgorithm);
+            resultsView.SetPath(Array.Empty<(int, int)>());
+            resultsView.SetMetrics(new[]
+            {
+                ("Goal reached", "–"), ("Path cost g(n)", "–"), ("Nodes explored", "–"), ("Time", "–"),
+            });
+            UpdateRunState();
+            UpdateNodeReadout();
+            gridPanel.Invalidate();
         }
 
-        private void ShowResults(SearchResult r)
+        static int[,] NewValueGrid(int size)
         {
-            resultsAlgoLabel.Text = r.Algorithm;
+            var grid = new int[size, size];
+            ClearValueGrid(grid);
+            return grid;
+        }
+
+        static void ClearValueGrid(int[,] grid)
+        {
+            for (int r = 0; r < grid.GetLength(0); r++)
+                for (int c = 0; c < grid.GetLength(1); c++)
+                    grid[r, c] = -1;
+        }
+
+        void ShowLiveMetrics()
+        {
+            resultsView.SetMetrics(new[]
+            {
+                ("Goal reached", "–"), ("Path cost g(n)", "–"),
+                ("Nodes explored", (playback?.ExploredShown ?? 0).ToString()), ("Time", "–"),
+            });
+        }
+
+        void ShowResults(SearchResult r)
+        {
+            resultsView.SetAlgorithm(r.Algorithm);
+            string time = r.TimeMs.ToString("0.###") + " ms";
 
             if (r.Path.Count == 0)
             {
-                resultsLabel.Text =
-                    "GOAL        none reached\n" +
-                    "EXPLORED    " + r.Expanded + " nodes\n" +
-                    "TIME        " + r.TimeMs + " ms\n" +
-                    "\n" +
-                    "No path found.";
-                SetStatus("No path found", SalmonColor);
+                resultsView.SetMetrics(new[]
+                {
+                    ("Goal reached", "None"), ("Path cost g(n)", "–"), ("Nodes explored", r.Expanded.ToString()), ("Time", time),
+                });
+                resultsView.SetPath(Array.Empty<(int, int)>(), "No goal is reachable from the start.");
+                resultsView.SetStatus("No path found", StatusTone.Failure);
                 return;
             }
 
-            int goalNumber = model.Goals.FindIndex(g => g.Row == r.GoalReached![0] && g.Col == r.GoalReached[1]) + 1;
-            string pathText = string.Join(" > ", r.Path.Select(p => $"({p[0]},{p[1]})"));
-
-            resultsLabel.Text =
-                "GOAL        G" + goalNumber + "\n" +
-                "PATH COST   " + r.PathCost + "\n" +
-                "EXPLORED    " + r.Expanded + " nodes\n" +
-                "TIME        " + r.TimeMs + " ms\n" +
-                "\n" +
-                "PATH  " + r.Path.Count + " steps\n" +
-                pathText;
-
-            SetStatus("Path found in " + r.TimeMs + " ms", GreenColor);
-        }
-
-        private void resultsLabel_Click(object sender, EventArgs e)
-        {
-
-        }
-
-        private void speedSlider_Scroll(object sender, EventArgs e)
-        {
-            speedLabel.Text = "SPEED   " + speedSlider.Value + " ms";
+            int goalNumber = r.GoalReached == null ? 0
+                : model.Goals.FindIndex(g => g.Row == r.GoalReached[0] && g.Col == r.GoalReached[1]) + 1;
+            resultsView.SetMetrics(new[]
+            {
+                ("Goal reached", goalNumber > 0 ? $"G{goalNumber}  ({r.GoalReached![0]},{r.GoalReached[1]})" : "Yes"),
+                ("Path cost g(n)", r.PathCost.ToString()),
+                ("Nodes explored", r.Expanded.ToString()),
+                ("Time", time),
+            });
+            resultsView.SetPath(r.Path.Select(p => (p[0], p[1])).ToList());
+            resultsView.SetStatus("Path found in " + time, StatusTone.Success);
         }
     }
 }
